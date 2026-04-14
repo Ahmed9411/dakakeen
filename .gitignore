@@ -31,7 +31,12 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
+
+# Claude AI session data
+.claude/
 
 # typescript
 *.tsbuildinfo

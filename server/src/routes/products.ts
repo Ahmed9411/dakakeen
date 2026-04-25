@@ -39,7 +39,7 @@ router.get('/count/:businessId', authenticate, async (req: AuthRequest, res: Res
 // Public listing — only products that are approved AND belong to an approved store.
 router.get('/', async (req, res: Response) => {
   try {
-    const { query, category, country, city, delivery_available } = req.query;
+    const { query, category, country, city, delivery_available, sort, min_price, max_price } = req.query;
 
     // Step 1: fetch IDs of approved businesses
     const { data: approvedBizRows, error: bizErr } = await supabaseAdmin
@@ -65,12 +65,23 @@ router.get('/', async (req, res: Response) => {
     if (country) q = q.eq('country', country as string);
     if (city) q = q.ilike('city', `%${city as string}%`);
     if (delivery_available === 'true') q = q.eq('delivery_available', true);
+    if (min_price) q = q.gte('price', parseFloat(min_price as string));
+    if (max_price) q = q.lte('price', parseFloat(max_price as string));
     if (query) {
       const s = query as string;
       q = q.or(`name.ilike.%${s}%,description.ilike.%${s}%`);
     }
 
-    const { data, error } = await q.order('created_at', { ascending: false });
+    // Sort
+    if (sort === 'rating') {
+      q = q.order('price', { ascending: true }); // lowest price for products
+    } else if (sort === 'popular') {
+      q = q.order('price', { ascending: false });
+    } else {
+      q = q.order('created_at', { ascending: false });
+    }
+
+    const { data, error } = await q;
     if (error) throw error;
     res.json({ data: (data ?? []).map(r => toProduct(r as Record<string, unknown>)) });
   } catch (err: unknown) {
@@ -142,6 +153,134 @@ router.get('/:id', async (req, res: Response) => {
   }
 });
 
+// ── PATCH /api/products/:id/stock ─────────────────────────────────────────────
+// body: { stockStatus: 'in_stock' | 'out_of_stock' | 'limited' }  — owner only
+router.patch('/:id/stock', authenticate, async (req: AuthRequest, res: Response) => {
+  try {
+    const { stockStatus } = req.body;
+    const allowed = ['in_stock', 'out_of_stock', 'limited'];
+    if (!allowed.includes(stockStatus)) {
+      res.status(400).json({ error: 'Invalid stockStatus' });
+      return;
+    }
+
+    // Verify ownership via business
+    const { data: product } = await supabaseAdmin
+      .from('products')
+      .select('business_id')
+      .eq('id', req.params.id)
+      .single();
+
+    if (!product) { res.status(404).json({ error: 'Product not found' }); return; }
+
+    const { data: biz } = await supabaseAdmin
+      .from('businesses')
+      .select('owner_id')
+      .eq('id', product.business_id)
+      .single();
+
+    if (!biz || biz.owner_id !== req.user!.id) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from('products')
+      .update({ stock_status: stockStatus })
+      .eq('id', req.params.id)
+      .select()
+      .single();
+    if (error) throw error;
+    res.json({ data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ── PATCH /api/products/:id ───────────────────────────────────────────────────
+// Full product update — owner only
+router.patch('/:id', authenticate, async (req: AuthRequest, res: Response) => {
+  try {
+    // Verify ownership via business
+    const { data: product } = await supabaseAdmin
+      .from('products')
+      .select('business_id')
+      .eq('id', req.params.id)
+      .single();
+
+    if (!product) { res.status(404).json({ error: 'Product not found' }); return; }
+
+    const { data: biz } = await supabaseAdmin
+      .from('businesses')
+      .select('owner_id')
+      .eq('id', product.business_id)
+      .single();
+
+    if (!biz || biz.owner_id !== req.user!.id) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const p = req.body;
+    const { data, error } = await supabaseAdmin
+      .from('products')
+      .update({
+        name: p.name,
+        price: p.price,
+        currency: p.currency,
+        description: p.description ?? null,
+        category_id: p.category ?? null,
+        stock_status: p.stockStatus,
+        delivery_available: p.deliveryAvailable,
+        pickup_available: p.pickupAvailable,
+        logo_url: p.logoUrl ?? null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', req.params.id)
+      .select()
+      .single();
+    if (error) throw error;
+    res.json({ data: toProduct(data as Record<string, unknown>) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ── DELETE /api/products/:id ──────────────────────────────────────────────────
+// Owner only
+router.delete('/:id', authenticate, async (req: AuthRequest, res: Response) => {
+  try {
+    // Verify ownership
+    const { data: product } = await supabaseAdmin
+      .from('products')
+      .select('business_id')
+      .eq('id', req.params.id)
+      .single();
+
+    if (!product) { res.status(404).json({ error: 'Product not found' }); return; }
+
+    const { data: biz } = await supabaseAdmin
+      .from('businesses')
+      .select('owner_id')
+      .eq('id', product.business_id)
+      .single();
+
+    if (!biz || biz.owner_id !== req.user!.id) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const { error } = await supabaseAdmin
+      .from('products')
+      .delete()
+      .eq('id', req.params.id);
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
 // ── POST /api/products ────────────────────────────────────────────────────────
 router.post('/', authenticate, async (req: AuthRequest, res: Response) => {
   try {
@@ -150,7 +289,7 @@ router.post('/', authenticate, async (req: AuthRequest, res: Response) => {
     // ── Verify the business belongs to this user ──────────────────────────────
     const { data: biz, error: bizErr } = await supabaseAdmin
       .from('businesses')
-      .select('id, owner_id')
+      .select('id, owner_id, is_approved')
       .eq('id', p.businessId)
       .single();
 
@@ -195,7 +334,8 @@ router.post('/', authenticate, async (req: AuthRequest, res: Response) => {
         pickup_available: p.pickupAvailable ?? false,
         city: p.city || null,
         country: p.country || null,
-        is_approved: false,
+        // Auto-approve if the shop is already live; otherwise pending
+        is_approved: biz.is_approved === true,
       })
       .select()
       .single();

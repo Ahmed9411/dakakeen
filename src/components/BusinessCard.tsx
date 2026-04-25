@@ -18,7 +18,7 @@ import type { Business } from '../types';
 interface BusinessCardProps {
   business: Business;
   style?: ViewStyle;
-  variant?: 'horizontal' | 'featured';
+  variant?: 'horizontal' | 'featured' | 'grid';
   index?: number;
 }
 
@@ -39,6 +39,51 @@ export function BusinessCard({ business, style, variant = 'horizontal', index = 
   const pressOut = () => Animated.spring(scale, { toValue: 1, useNativeDriver: true, tension: 100, friction: 6 }).start();
   const onPress = () => router.push(`/shop/${business.id}`);
   const anim = { opacity, transform: [{ translateY }, { scale }] };
+
+  // ── Grid variant — vertical 2-column card with cover + logo overlay ──────
+  if (variant === 'grid') {
+    return (
+      <Animated.View style={[styles.gridCard, style, anim]}>
+        <TouchableOpacity onPress={onPress} onPressIn={pressIn} onPressOut={pressOut} activeOpacity={1}>
+          {/* Cover image fills the top half of the card */}
+          <View style={styles.gridCoverWrap}>
+            <Image
+              source={{ uri: business.cover_url ?? business.logo_url }}
+              style={styles.gridCover}
+              resizeMode="cover"
+            />
+            {/* Logo as a small avatar overlay (bottom-left) */}
+            {business.logo_url && (
+              <View style={styles.gridLogoWrap}>
+                <Image source={{ uri: business.logo_url }} style={styles.gridLogo} />
+              </View>
+            )}
+            {/* Verified ribbon (top-right) */}
+            {business.is_verified && (
+              <View style={styles.gridVerified}>
+                <Ionicons name="checkmark-circle" size={14} color={colors.white} />
+              </View>
+            )}
+          </View>
+          {/* Body — name + city + delivery pill */}
+          <View style={styles.gridBody}>
+            <Text style={styles.gridName} numberOfLines={1}>{business.shop_name}</Text>
+            <View style={styles.gridLocRow}>
+              <Ionicons name="location-outline" size={10} color={colors.textMuted} />
+              <Text style={styles.gridLoc} numberOfLines={1}>
+                {business.city}, {business.country_code}
+              </Text>
+            </View>
+            {category && (
+              <Text style={styles.gridCat} numberOfLines={1}>
+                {category.icon} {category.name}
+              </Text>
+            )}
+          </View>
+        </TouchableOpacity>
+      </Animated.View>
+    );
+  }
 
   // ── Featured variant — tall card with image bg ───────────────────────────
   if (variant === 'featured') {
@@ -159,6 +204,43 @@ const styles = StyleSheet.create({
     borderRadius: borderRadius.full,
   },
   deliveryTxt: { fontSize: 10, fontWeight: '600', color: colors.primary },
+
+  // ── Grid card (2-column, cover-first)
+  gridCard: {
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: borderRadius.xl,
+    borderWidth: 1, borderColor: colors.border,
+    overflow: 'hidden',
+    ...shadows.sm,
+  },
+  gridCoverWrap: {
+    aspectRatio: 16 / 10,
+    position: 'relative',
+    backgroundColor: colors.surface,
+  },
+  gridCover: { width: '100%', height: '100%' },
+  gridLogoWrap: {
+    position: 'absolute',
+    bottom: 8, left: 8,
+    width: 32, height: 32, borderRadius: 16,
+    borderWidth: 2, borderColor: colors.white,
+    backgroundColor: colors.white,
+    overflow: 'hidden',
+    ...shadows.sm,
+  },
+  gridLogo: { width: '100%', height: '100%' },
+  gridVerified: {
+    position: 'absolute', top: 8, right: 8,
+    width: 22, height: 22, borderRadius: 11,
+    backgroundColor: colors.primary,
+    alignItems: 'center', justifyContent: 'center',
+    ...shadows.sm,
+  },
+  gridBody: { padding: 10, gap: 3 },
+  gridName: { fontSize: 13, fontWeight: '700', color: colors.text },
+  gridLocRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  gridLoc: { fontSize: 11, color: colors.textMuted, flex: 1 },
+  gridCat: { fontSize: 10, color: colors.textSecondary, marginTop: 2 },
 
   // ── Featured card
   featured: {

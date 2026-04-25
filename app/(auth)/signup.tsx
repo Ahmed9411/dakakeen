@@ -5,30 +5,56 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  TextInput,
   KeyboardAvoidingView,
   Platform,
+  Alert,
+  ActivityIndicator,
+  ImageBackground,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { colors, spacing, borderRadius, typography, shadows } from '../../src/constants/theme';
-import { useAuth } from '../../src/contexts/AuthContext';
-import { Input } from '../../src/components/ui/Input';
-import { Button } from '../../src/components/ui/Button';
-import type { UserRole } from '../../src/types';
+import { useAuth, type SignupRole } from '../../src/contexts/AuthContext';
+
+// ── Local dark auth palette (mirrors login.tsx) ─────────────────────────────
+const auth = {
+  bg: '#070A12',
+  card: '#11131C',
+  field: '#171A26',
+  stroke: 'rgba(255,255,255,0.07)',
+  strokeStrong: 'rgba(255,255,255,0.14)',
+  text: '#FFFFFF',
+  muted: 'rgba(255,255,255,0.55)',
+  hint: 'rgba(255,255,255,0.40)',
+  primary: '#3B6AFF',
+  primaryHi: '#5B85FF',
+  error: '#FF6B6B',
+  errorBg: 'rgba(255,107,107,0.12)',
+};
+
+type SocialProvider = 'google' | 'facebook' | 'apple';
 
 export default function SignupScreen() {
   const { signUp } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<UserRole>('customer');
+  const [showPwd, setShowPwd] = useState(false);
+  const [accountType, setAccountType] = useState<SignupRole>('customer');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const handleSignUp = async () => {
-    if (!fullName || !email || !password) {
+    const trimmedName = fullName.trim();
+    const trimmedEmail = email.trim();
+    if (!trimmedName || !trimmedEmail || !password) {
       setError('Please fill in all fields');
+      return;
+    }
+    if (!/\S+@\S+\.\S+/.test(trimmedEmail)) {
+      setError('Please enter a valid email address');
       return;
     }
     if (password.length < 6) {
@@ -37,198 +63,389 @@ export default function SignupScreen() {
     }
     setLoading(true);
     setError('');
-    const { error: authError } = await signUp(email, password, fullName, role);
+    // 'admin' is never selectable from the UI; the helper enforces this too.
+    const safeRole: SignupRole = accountType === 'business_owner' ? 'business_owner' : 'customer';
+    const { error: authError } = await signUp(trimmedEmail, password, trimmedName, safeRole);
     setLoading(false);
     if (authError) {
-      setError(authError.message);
-    } else {
-      router.replace('/(tabs)');
+      const msg = authError.message.toLowerCase();
+      if (msg.includes('already registered')) {
+        setError('An account with this email already exists. Please sign in instead.');
+      } else if (msg.includes('password')) {
+        setError('Password is too weak. Use at least 6 characters.');
+      } else {
+        setError(authError.message);
+      }
+      return;
     }
+    router.replace('/(tabs)');
+  };
+
+  const handleSocial = (provider: SocialProvider) => {
+    const label = provider === 'google' ? 'Google' : provider === 'facebook' ? 'Facebook' : 'Apple';
+    Alert.alert(
+      `${label} Sign-Up`,
+      `Sign-up with ${label} is coming soon. For now, please register with your email below.`,
+    );
   };
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <SafeAreaView style={styles.root} edges={['top']}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          {/* Header */}
-          <View style={styles.header}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-              <Ionicons name="arrow-back" size={22} color={colors.text} />
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Cover hero — same photo as login for consistent brand.
+            Image lives at assets/cover.png — overwrite that file to swap. */}
+        <ImageBackground
+          source={require('../../assets/cover.png')}
+          style={styles.hero}
+          resizeMode="cover"
+        >
+          <LinearGradient
+            colors={['rgba(7,10,18,0.35)', 'rgba(7,10,18,0.75)', '#070A12']}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={StyleSheet.absoluteFillObject}
+          />
+          <SafeAreaView edges={['top']} style={styles.heroSafe}>
+            <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} activeOpacity={0.75}>
+              <Ionicons name="chevron-back" size={20} color={auth.text} />
             </TouchableOpacity>
-            <View style={styles.headerText}>
-              <Text style={styles.title}>Create Account</Text>
-              <Text style={styles.subtitle}>Join the Sudanese business community</Text>
-            </View>
+          </SafeAreaView>
+        </ImageBackground>
+
+        <View style={styles.body}>
+          {/* Title */}
+          <Text style={styles.title}>Create an{'\n'}account</Text>
+          <Text style={styles.subtitle}>Sign up with</Text>
+
+          {/* Social pills */}
+          <View style={styles.socialGroup}>
+            <TouchableOpacity style={styles.socialBtn} onPress={() => handleSocial('google')} activeOpacity={0.85}>
+              <View style={[styles.socialIcon, { backgroundColor: '#fff' }]}>
+                <Text style={styles.googleG}>G</Text>
+              </View>
+              <Text style={styles.socialText}>Continue with Google</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.socialBtn} onPress={() => handleSocial('facebook')} activeOpacity={0.85}>
+              <View style={[styles.socialIcon, { backgroundColor: '#1877F2' }]}>
+                <Ionicons name="logo-facebook" size={18} color="#fff" />
+              </View>
+              <Text style={styles.socialText}>Continue with Facebook</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.socialBtn} onPress={() => handleSocial('apple')} activeOpacity={0.85}>
+              <View style={[styles.socialIcon, { backgroundColor: '#fff' }]}>
+                <Ionicons name="logo-apple" size={18} color="#000" />
+              </View>
+              <Text style={styles.socialText}>Continue with Apple</Text>
+            </TouchableOpacity>
           </View>
 
-          <View style={styles.card}>
-            {error ? (
-              <View style={styles.errorBanner}>
-                <Ionicons name="alert-circle-outline" size={16} color={colors.error} />
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            ) : null}
+          {error ? (
+            <View style={styles.errorBanner}>
+              <Ionicons name="alert-circle-outline" size={16} color={auth.error} />
+              <Text style={styles.errorText}>{error}</Text>
+            </View>
+          ) : null}
 
-            <Input
-              label="Full Name"
+          {/* Inline labelled fields */}
+          <View style={styles.formCard}>
+            <FieldRow
+              label="Full name"
               value={fullName}
               onChangeText={setFullName}
               placeholder="Ahmed Hassan"
-              leftIcon="person-outline"
               autoCapitalize="words"
+              autoComplete="name"
+              textContentType="name"
             />
-
-            <Input
+            <FieldRow
               label="Email"
               value={email}
               onChangeText={setEmail}
-              placeholder="your@email.com"
+              placeholder="you@email.com"
               keyboardType="email-address"
               autoCapitalize="none"
-              leftIcon="mail-outline"
+              autoComplete="email"
+              textContentType="emailAddress"
             />
-
-            <Input
+            <FieldRow
               label="Password"
               value={password}
               onChangeText={setPassword}
               placeholder="Min. 6 characters"
-              isPassword
-              leftIcon="lock-closed-outline"
-            />
-
-            {/* Role selection */}
-            <View style={styles.roleSection}>
-              <Text style={styles.roleLabel}>I am a...</Text>
-              <View style={styles.roleOptions}>
-                {([
-                  { value: 'customer', label: 'Customer', emoji: '👤', desc: 'Browse & discover businesses' },
-                  { value: 'business_owner', label: 'Business Owner', emoji: '🏪', desc: 'List & manage my shop' },
-                ] as const).map(opt => (
-                  <TouchableOpacity
-                    key={opt.value}
-                    style={[styles.roleOption, role === opt.value && styles.roleOptionActive]}
-                    onPress={() => setRole(opt.value)}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.roleEmoji}>{opt.emoji}</Text>
-                    <View style={styles.roleText}>
-                      <Text style={[styles.roleTitle, role === opt.value && styles.roleTitleActive]}>
-                        {opt.label}
-                      </Text>
-                      <Text style={styles.roleDesc}>{opt.desc}</Text>
-                    </View>
-                    <View style={[styles.roleRadio, role === opt.value && styles.roleRadioActive]}>
-                      {role === opt.value && <View style={styles.roleRadioInner} />}
-                    </View>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-
-            <Text style={styles.terms}>
-              By creating an account, you agree to our{' '}
-              <Text style={styles.termsLink}>Terms of Service</Text>
-              {' '}and{' '}
-              <Text style={styles.termsLink}>Privacy Policy</Text>.
-            </Text>
-
-            <Button
-              title="Create Account"
-              onPress={handleSignUp}
-              loading={loading}
-              fullWidth
-              size="lg"
+              secureTextEntry={!showPwd}
+              autoComplete="new-password"
+              textContentType="newPassword"
+              rightAccessory={
+                <TouchableOpacity onPress={() => setShowPwd(v => !v)} hitSlop={8}>
+                  <Ionicons
+                    name={showPwd ? 'eye-off-outline' : 'eye-outline'}
+                    size={18}
+                    color={auth.muted}
+                  />
+                </TouchableOpacity>
+              }
+              isLast
             />
           </View>
 
-          <View style={styles.loginRow}>
-            <Text style={styles.loginText}>Already have an account?</Text>
-            <TouchableOpacity onPress={() => router.push('/(auth)/login')}>
-              <Text style={styles.loginLink}>Sign In</Text>
+          {/* Role selector — security-critical: 'admin' is NEVER an option. */}
+          <Text style={styles.roleLabel}>I want to</Text>
+          <View style={styles.roleRow}>
+            <RoleCard
+              icon="person-outline"
+              title="Browse & Shop"
+              hint="Save shops, leave reviews."
+              active={accountType === 'customer'}
+              onPress={() => setAccountType('customer')}
+            />
+            <RoleCard
+              icon="storefront-outline"
+              title="List My Business"
+              hint="Open your free shop."
+              active={accountType === 'business_owner'}
+              onPress={() => setAccountType('business_owner')}
+            />
+          </View>
+
+          {/* CTA */}
+          <TouchableOpacity
+            style={styles.cta}
+            onPress={handleSignUp}
+            disabled={loading}
+            activeOpacity={0.85}
+          >
+            {loading
+              ? <ActivityIndicator color={auth.text} />
+              : <Text style={styles.ctaText}>Register</Text>}
+          </TouchableOpacity>
+
+          <View style={styles.signinRow}>
+            <Text style={styles.signinText}>Already have an account?</Text>
+            <TouchableOpacity onPress={() => router.replace('/(auth)/login')}>
+              <Text style={styles.signinLink}>Sign In</Text>
             </TouchableOpacity>
           </View>
 
-          <View style={{ height: 40 }} />
-        </ScrollView>
-      </SafeAreaView>
+          <Text style={styles.terms}>
+            By creating an account, you agree to our Terms of Service and Privacy Policy.
+          </Text>
+
+          <View style={{ height: 24 }} />
+        </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
+// ── Subcomponents ───────────────────────────────────────────────────────────
+
+interface FieldRowProps extends React.ComponentProps<typeof TextInput> {
+  label: string;
+  rightAccessory?: React.ReactNode;
+  isLast?: boolean;
+}
+
+function FieldRow({ label, rightAccessory, isLast, style, ...props }: FieldRowProps) {
+  return (
+    <View style={[styles.fieldRow, !isLast && styles.fieldRowDivider]}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <TextInput
+        {...props}
+        placeholderTextColor={auth.hint}
+        style={[styles.fieldInput, style]}
+      />
+      {rightAccessory}
+    </View>
+  );
+}
+
+function RoleCard({
+  icon,
+  title,
+  hint,
+  active,
+  onPress,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  hint: string;
+  active: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <TouchableOpacity
+      style={[styles.roleCard, active && styles.roleCardActive]}
+      onPress={onPress}
+      activeOpacity={0.85}
+    >
+      <Ionicons name={icon} size={20} color={active ? auth.primaryHi : auth.muted} />
+      <Text style={[styles.roleTitle, active && styles.roleTitleActive]}>{title}</Text>
+      <Text style={styles.roleHint}>{hint}</Text>
+    </TouchableOpacity>
+  );
+}
+
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.background },
-  scroll: { flexGrow: 1 },
-  header: { paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.xl, gap: spacing.lg },
+  root: { flex: 1, backgroundColor: auth.bg },
+  scroll: { paddingBottom: 24 },
+
+  // ── Cover hero ──────────────────────────────────────────────────────────────
+  hero: { height: 220, justifyContent: 'flex-start' },
+  heroSafe: { flex: 1, paddingHorizontal: 20 },
   backBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.surface,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: auth.strokeStrong,
+    backgroundColor: 'rgba(0,0,0,0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+
+  // ── Form body — sits over the bottom of the hero with rounded top corners ──
+  body: {
+    padding: 24,
+    paddingTop: 18,
+    gap: 18,
+    backgroundColor: auth.bg,
+    marginTop: -24,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+  },
+
+  title: {
+    color: auth.text,
+    fontSize: 34,
+    fontWeight: '800',
+    lineHeight: 40,
+    letterSpacing: -0.5,
+    marginTop: 4,
+  },
+  subtitle: { color: auth.muted, fontSize: 13, marginTop: -4 },
+
+  // ── Social pills ────────────────────────────────────────────────────────────
+  socialGroup: { gap: 10 },
+  socialBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    height: 52,
+    paddingHorizontal: 18,
+    backgroundColor: auth.field,
+    borderRadius: 26,
+    borderWidth: 1,
+    borderColor: auth.stroke,
+  },
+  socialIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerText: { gap: 4 },
-  title: { ...typography.h2, color: colors.text },
-  subtitle: { ...typography.body, color: colors.textMuted },
-  card: {
-    marginHorizontal: spacing.xl,
-    backgroundColor: colors.surfaceElevated,
-    borderRadius: borderRadius.xxl,
-    padding: spacing.xxl,
-    gap: spacing.lg,
-    ...shadows.md,
-  },
+  googleG: { fontSize: 14, fontWeight: '900', color: '#4285F4' },
+  socialText: { color: auth.text, fontSize: 14, fontWeight: '600' },
+
+  // ── Banners ─────────────────────────────────────────────────────────────────
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.errorLight,
-    padding: spacing.md,
-    borderRadius: borderRadius.md,
+    gap: 8,
+    backgroundColor: auth.errorBg,
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,107,0.25)',
+    padding: 12,
+    borderRadius: 12,
   },
-  errorText: { flex: 1, fontSize: 13, color: colors.error },
-  roleSection: { gap: spacing.md },
-  roleLabel: { ...typography.label, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.8 },
-  roleOptions: { gap: spacing.sm },
-  roleOption: {
+  errorText: { flex: 1, color: auth.error, fontSize: 13 },
+
+  // ── Form card ───────────────────────────────────────────────────────────────
+  formCard: {
+    backgroundColor: auth.card,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: auth.stroke,
+    paddingHorizontal: 16,
+  },
+  fieldRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    padding: spacing.lg,
-    borderRadius: borderRadius.lg,
+    gap: 12,
+    minHeight: 54,
+  },
+  fieldRowDivider: { borderBottomWidth: 1, borderColor: auth.stroke },
+  fieldLabel: {
+    width: 84,
+    color: auth.muted,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  fieldInput: {
+    flex: 1,
+    color: auth.text,
+    fontSize: 15,
+    paddingVertical: 12,
+  },
+
+  // ── Role selector ───────────────────────────────────────────────────────────
+  roleLabel: {
+    color: auth.muted,
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginTop: 2,
+  },
+  roleRow: { flexDirection: 'row', gap: 10 },
+  roleCard: {
+    flex: 1,
+    gap: 6,
+    padding: 14,
+    backgroundColor: auth.field,
+    borderRadius: 14,
     borderWidth: 1.5,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: auth.stroke,
   },
-  roleOptionActive: {
-    borderColor: colors.primary,
-    backgroundColor: colors.primaryLight,
+  roleCardActive: {
+    borderColor: auth.primary,
+    backgroundColor: 'rgba(59,106,255,0.10)',
   },
-  roleEmoji: { fontSize: 24 },
-  roleText: { flex: 1, gap: 2 },
-  roleTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
-  roleTitleActive: { color: colors.primary },
-  roleDesc: { fontSize: 12, color: colors.textMuted },
-  roleRadio: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: colors.border,
+  roleTitle: { color: auth.text, fontSize: 14, fontWeight: '700' },
+  roleTitleActive: { color: auth.primaryHi },
+  roleHint: { color: auth.hint, fontSize: 11, lineHeight: 16 },
+
+  // ── CTA + footer ────────────────────────────────────────────────────────────
+  cta: {
+    height: 54,
+    borderRadius: 14,
+    backgroundColor: auth.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: 6,
   },
-  roleRadioActive: { borderColor: colors.primary },
-  roleRadioInner: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
-  terms: { fontSize: 12, color: colors.textMuted, lineHeight: 18, textAlign: 'center' },
-  termsLink: { color: colors.primary, fontWeight: '600' },
-  loginRow: {
+  ctaText: { color: auth.text, fontSize: 16, fontWeight: '700', letterSpacing: 0.2 },
+
+  signinRow: {
     flexDirection: 'row',
     justifyContent: 'center',
-    gap: spacing.xs,
-    marginTop: spacing.xl,
+    gap: 6,
   },
-  loginText: { fontSize: 14, color: colors.textSecondary },
-  loginLink: { fontSize: 14, fontWeight: '700', color: colors.primary },
+  signinText: { color: auth.muted, fontSize: 13 },
+  signinLink: { color: auth.primaryHi, fontSize: 13, fontWeight: '700' },
+
+  terms: {
+    color: auth.hint,
+    fontSize: 11,
+    lineHeight: 16,
+    textAlign: 'center',
+    paddingHorizontal: 16,
+  },
 });

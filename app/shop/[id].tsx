@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,8 +8,11 @@ import {
   TouchableOpacity,
   Linking,
   Share,
-  Platform,
   Animated,
+  Modal,
+  TextInput,
+  Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, router, Stack } from 'expo-router';
@@ -19,8 +22,31 @@ import { ProductCard } from '../../src/components/ProductCard';
 import { StarRating } from '../../src/components/StarRating';
 import { Badge } from '../../src/components/ui/Badge';
 import { Skeleton } from '../../src/components/Skeleton';
-import { getBusiness, getBusinessProducts } from '../../src/services/api';
-import type { Business, Product } from '../../src/types';
+import {
+  getBusiness,
+  getBusinessProducts,
+  getReviews,
+  createReview,
+  createReport,
+  trackBusinessView,
+  trackWhatsAppClick,
+  getFavorites,
+  toggleFavoriteShop,
+} from '../../src/services/api';
+import { openDirectionsToBusiness, openWhatsAppForShop } from '../../src/utils/links';
+import { getOrCreateConversation } from '../../src/services/messaging';
+import { supabase, isSupabaseConfigured } from '../../src/lib/supabase';
+import { useAuth } from '../../src/contexts/AuthContext';
+import type { Business, Product, Review } from '../../src/types';
+
+const REPORT_REASONS = [
+  'Fake or scam business',
+  'Offensive content',
+  'Wrong category',
+  'Closed / no longer operating',
+  'Duplicate listing',
+  'Other',
+];
 
 function ShopDetailSkeleton() {
   return (
@@ -49,23 +75,154 @@ function ShopDetailSkeleton() {
   );
 }
 
+function ReviewItem({ review }: { review: Review }) {
+  const initials = review.profile?.full_name
+    ?.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() ?? 'U';
+  const date = new Date(review.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  return (
+    <View style={rstyles.reviewItem}>
+      <View style={rstyles.reviewHeader}>
+        <View style={rstyles.reviewAvatar}>
+          {review.profile?.avatar_url
+            ? <Image source={{ uri: review.profile.avatar_url }} style={rstyles.avatarImg} />
+            : <Text style={rstyles.avatarInitials}>{initials}</Text>
+          }
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={rstyles.reviewerName}>{review.profile?.full_name ?? 'Customer'}</Text>
+          <Text style={rstyles.reviewDate}>{date}</Text>
+        </View>
+        <StarRating rating={review.rating} size={12} />
+      </View>
+      {review.comment ? (
+        <Text style={rstyles.reviewComment}>{review.comment}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+const rstyles = StyleSheet.create({
+  reviewItem: {
+    gap: spacing.sm,
+    paddingVertical: spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  reviewHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  reviewAvatar: {
+    width: 36, height: 36, borderRadius: 18,
+    backgroundColor: colors.primaryLight,
+    alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+  },
+  avatarImg: { width: 36, height: 36 },
+  avatarInitials: { fontSize: 13, fontWeight: '700', color: colors.primary },
+  reviewerName: { fontSize: 13, fontWeight: '700', color: colors.text },
+  reviewDate: { fontSize: 11, color: colors.textMuted },
+  reviewComment: { fontSize: 13, color: colors.textSecondary, lineHeight: 20 },
+});
+
 export default function ShopDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const { user } = useAuth();
   const [isFavorited, setIsFavorited] = useState(false);
   const [business, setBusiness] = useState<Business | null>(null);
   const [shopProducts, setShopProducts] = useState<Product[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Review modal
+  const [showReviewModal, setShowReviewModal] = useState(false);
+  const [reviewRating, setReviewRating] = useState(0);
+  const [reviewComment, setReviewComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+
+  // Report modal
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [selectedReason, setSelectedReason] = useState('');
+  const [submittingReport, setSubmittingReport] = useState(false);
 
   const contentOpacity = useRef(new Animated.Value(0)).current;
 
+  const loadReviews = useCallback(async () => {
+    if (!id) return;
+    const { data } = await getReviews(id);
+    setReviews(data);
+  }, [id]);
+
+  // Latest-callback ref so the realtime effect below doesn't depend on
+  // loadReviews and re-subscribe whenever it changes.
+  const loadReviewsRef = useRef(loadReviews);
+  useEffect(() => { loadReviewsRef.current = loadReviews; }, [loadReviews]);
+
   useEffect(() => {
     if (!id) return;
-    Promise.all([getBusiness(id), getBusinessProducts(id)]).then(([bizRes, productsRes]) => {
-      setBusiness(bizRes.data);
-      setShopProducts(productsRes.data);
-      setLoading(false);
-      Animated.timing(contentOpacity, { toValue: 1, duration: 300, useNativeDriver: true }).start();
+    Promise.all([getBusiness(id), getBusinessProducts(id), getReviews(id)]).then(
+      ([bizRes, productsRes, reviewsRes]) => {
+        setBusiness(bizRes.data);
+        setShopProducts(productsRes.data);
+        setReviews(reviewsRes.data);
+        setLoading(false);
+        Animated.timing(contentOpacity, { toValue: 1, duration: 300, useNativeDriver: true }).start();
+        // Fire-and-forget analytics
+        trackBusinessView(id);
+      },
+    );
+  }, [id]);
+
+  // Initialise the heart icon from the user's actual followed shops.
+  useEffect(() => {
+    if (!user || !id) { setIsFavorited(false); return; }
+    getFavorites(user.id).then(({ shopIds }) => {
+      setIsFavorited(shopIds.includes(id));
     });
+  }, [user, id]);
+
+  // Realtime: keep the heart in sync when the same user follows/unfollows
+  // this shop from elsewhere (other device or favorites tab).
+  useEffect(() => {
+    if (!isSupabaseConfigured || !user || !id) return;
+    const channelName = `shop-fav-${user.id}-${id}-${Math.random().toString(36).slice(2, 8)}`;
+    const channel = supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'favorites',
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => {
+          getFavorites(user.id).then(({ shopIds }) => {
+            setIsFavorited(shopIds.includes(id));
+          });
+        },
+      )
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [user, id]);
+
+  // Realtime: keep reviews in sync when any user posts/edits/deletes one
+  // for this business. Requires the reviews table to be in the
+  // supabase_realtime publication (see migration 009).
+  useEffect(() => {
+    if (!isSupabaseConfigured || !id) return;
+    const channelName = `reviews-${id}-${Math.random().toString(36).slice(2, 8)}`;
+    const channel = supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'reviews',
+          filter: `business_id=eq.${id}`,
+        },
+        () => { loadReviewsRef.current(); },
+      )
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
   }, [id]);
 
   if (loading) {
@@ -92,32 +249,55 @@ export default function ShopDetailScreen() {
   const category = CATEGORIES.find(c => c.id === business.category_id);
 
   const openWhatsApp = () => {
-    if (business.whatsapp) {
-      const num = business.whatsapp.replace(/\D/g, '');
-      Linking.openURL(`https://wa.me/${num}`);
+    if (openWhatsAppForShop(business.shop_name, business.whatsapp)) {
+      trackWhatsAppClick(business.id);
     }
+  };
+
+  // Open (or resume) in-app chat with the shop owner. Shop-level chat
+  // — no product context. The buyer can attach a product later by
+  // navigating from a product page (which creates a separate thread).
+  const messageSeller = async () => {
+    if (!user) {
+      Alert.alert('Sign in required', 'Please sign in to message this shop.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign In', onPress: () => router.push('/(auth)/login') },
+      ]);
+      return;
+    }
+    if (!business.owner_id) {
+      Alert.alert('Unable to message', "This shop has no owner on file.");
+      return;
+    }
+    if (business.owner_id === user.id) {
+      Alert.alert('That’s you', 'You can’t message your own shop.');
+      return;
+    }
+    const { data: conv, error } = await getOrCreateConversation({
+      sellerId:   business.owner_id,
+      businessId: business.id,
+    });
+    if (error || !conv) {
+      const msg = (error as any)?.message ?? 'Could not open the chat. Please try again.';
+      console.warn('[shop] getOrCreateConversation failed:', error);
+      Alert.alert('Error', msg);
+      return;
+    }
+    router.push(`/messages/${conv.id}`);
   };
 
   const callShop = () => {
     if (business.phone) Linking.openURL(`tel:${business.phone}`);
   };
 
-  const openMaps = () => {
-    if (business.latitude && business.longitude) {
-      const url = Platform.OS === 'ios'
-        ? `maps:?q=${business.shop_name}&ll=${business.latitude},${business.longitude}`
-        : `geo:${business.latitude},${business.longitude}?q=${business.shop_name}`;
-      Linking.openURL(url);
-    } else if (business.address) {
-      const encoded = encodeURIComponent(business.address);
-      Linking.openURL(`https://maps.google.com/?q=${encoded}`);
-    }
-  };
+  // Opens the device's map app with driving directions from the user's
+  // current location to this shop. See src/utils/links.ts for fallback order.
+  const openMaps = () => openDirectionsToBusiness(business);
 
   const shareShop = () => {
     Share.share({
       title: business.shop_name,
-      message: `Check out ${business.shop_name} on Dakakeen! ${business.city}, ${business.country}`,
+      message: `Check out ${business.shop_name} on Dakakeen!\n${business.city}, ${business.country}\n\nFind Sudanese businesses near you: dakakeen.app/shop/${business.id}`,
     });
   };
 
@@ -129,6 +309,53 @@ export default function ShopDetailScreen() {
   const todayHours = business.opening_hours?.[getDayName()];
   const isOpenNow = todayHours && !todayHours.closed;
 
+  // Promotion active?
+  const hasActivePromotion =
+    business.promotion_text &&
+    (!business.promotion_expires_at || new Date(business.promotion_expires_at) > new Date());
+
+  const submitReview = async () => {
+    if (!user) {
+      Alert.alert('Sign in required', 'Please sign in to write a review.');
+      return;
+    }
+    if (reviewRating === 0) {
+      Alert.alert('Rating required', 'Please select a star rating.');
+      return;
+    }
+    setSubmittingReview(true);
+    const { data, error } = await createReview(business.id, reviewRating, reviewComment);
+    setSubmittingReview(false);
+    if (error) {
+      Alert.alert('Error', 'Could not submit review. Please try again.');
+      return;
+    }
+    if (data) {
+      setReviews(prev => [data, ...prev.filter(r => r.user_id !== user.id)]);
+      setBusiness(prev =>
+        prev
+          ? { ...prev, rating: data.rating, review_count: prev.review_count + 1 }
+          : prev,
+      );
+    }
+    setShowReviewModal(false);
+    setReviewRating(0);
+    setReviewComment('');
+  };
+
+  const submitReport = async () => {
+    if (!selectedReason) {
+      Alert.alert('Select a reason', 'Please select a reason for reporting.');
+      return;
+    }
+    setSubmittingReport(true);
+    await createReport(business.id, null, selectedReason);
+    setSubmittingReport(false);
+    setShowReportModal(false);
+    setSelectedReason('');
+    Alert.alert('Report submitted', 'Thank you. Our team will review this business.');
+  };
+
   return (
     <>
       <Stack.Screen
@@ -137,7 +364,19 @@ export default function ShopDetailScreen() {
           headerTransparent: true,
           headerRight: () => (
             <View style={styles.headerActions}>
-              <TouchableOpacity onPress={() => setIsFavorited(v => !v)} style={styles.headerBtn}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (!user) {
+                    Alert.alert('Sign in', 'Please sign in to follow shops.');
+                    return;
+                  }
+                  if (!id) return;
+                  const next = !isFavorited;
+                  setIsFavorited(next); // optimistic
+                  toggleFavoriteShop(user.id, id, next);
+                }}
+                style={styles.headerBtn}
+              >
                 <Ionicons
                   name={isFavorited ? 'heart' : 'heart-outline'}
                   size={22}
@@ -151,6 +390,105 @@ export default function ShopDetailScreen() {
           ),
         }}
       />
+
+      {/* ── Write Review Modal ───────────────────────────────────────────── */}
+      <Modal visible={showReviewModal} transparent animationType="slide" onRequestClose={() => setShowReviewModal(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Write a Review</Text>
+            <Text style={styles.modalSub}>Share your experience with {business.shop_name}</Text>
+
+            {/* Star picker */}
+            <View style={styles.starPicker}>
+              {[1, 2, 3, 4, 5].map(star => (
+                <TouchableOpacity key={star} onPress={() => setReviewRating(star)} activeOpacity={0.7}>
+                  <Ionicons
+                    name={star <= reviewRating ? 'star' : 'star-outline'}
+                    size={36}
+                    color={star <= reviewRating ? '#F59E0B' : colors.border}
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TextInput
+              style={styles.reviewInput}
+              placeholder="Tell others about your experience... (optional)"
+              placeholderTextColor={colors.textMuted}
+              multiline
+              numberOfLines={4}
+              value={reviewComment}
+              onChangeText={setReviewComment}
+              maxLength={500}
+            />
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowReviewModal(false)}>
+                <Text style={styles.modalCancelTxt}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalSubmitBtn, submittingReview && { opacity: 0.6 }]}
+                onPress={submitReview}
+                disabled={submittingReview}
+              >
+                {submittingReview
+                  ? <ActivityIndicator size="small" color={colors.white} />
+                  : <Text style={styles.modalSubmitTxt}>Submit</Text>
+                }
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Report Modal ─────────────────────────────────────────────────── */}
+      <Modal visible={showReportModal} transparent animationType="slide" onRequestClose={() => setShowReportModal(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Report Business</Text>
+            <Text style={styles.modalSub}>Select the reason for reporting</Text>
+
+            <View style={styles.reasonList}>
+              {REPORT_REASONS.map(reason => (
+                <TouchableOpacity
+                  key={reason}
+                  style={[styles.reasonItem, selectedReason === reason && styles.reasonItemActive]}
+                  onPress={() => setSelectedReason(reason)}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons
+                    name={selectedReason === reason ? 'radio-button-on' : 'radio-button-off'}
+                    size={18}
+                    color={selectedReason === reason ? colors.primary : colors.border}
+                  />
+                  <Text style={[styles.reasonText, selectedReason === reason && styles.reasonTextActive]}>
+                    {reason}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowReportModal(false)}>
+                <Text style={styles.modalCancelTxt}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalSubmitBtn, { backgroundColor: colors.error }, submittingReport && { opacity: 0.6 }]}
+                onPress={submitReport}
+                disabled={submittingReport}
+              >
+                {submittingReport
+                  ? <ActivityIndicator size="small" color={colors.white} />
+                  : <Text style={styles.modalSubmitTxt}>Report</Text>
+                }
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       <Animated.ScrollView
         style={[styles.root, { opacity: contentOpacity }]}
         showsVerticalScrollIndicator={false}
@@ -165,8 +503,16 @@ export default function ShopDetailScreen() {
           <View style={styles.coverOverlay} />
         </View>
 
+        {/* ── Promotion banner ────────────────────────────────────────────── */}
+        {hasActivePromotion && (
+          <View style={styles.promoBanner}>
+            <Ionicons name="pricetag" size={16} color={colors.white} />
+            <Text style={styles.promoText}>{business.promotion_text}</Text>
+          </View>
+        )}
+
         {/* ── Shop info card (overlaps cover) ────────────────────────────── */}
-        <View style={styles.infoCard}>
+        <View style={[styles.infoCard, hasActivePromotion && { marginTop: 0 }]}>
           <View style={styles.shopHeader}>
             <Image
               source={{ uri: business.logo_url ?? business.cover_url }}
@@ -231,6 +577,15 @@ export default function ShopDetailScreen() {
 
         {/* ── Action buttons ─────────────────────────────────────────────── */}
         <View style={styles.actions}>
+          {/* In-app chat — always available, doesn't need a phone number on file */}
+          <TouchableOpacity
+            style={[styles.actionBtn, styles.messageBtn]}
+            onPress={messageSeller}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="chatbubble-ellipses-outline" size={18} color={colors.white} />
+            <Text style={styles.actionBtnTxt}>Message</Text>
+          </TouchableOpacity>
           {business.whatsapp && (
             <TouchableOpacity style={[styles.actionBtn, styles.whatsappBtn]} onPress={openWhatsApp} activeOpacity={0.85}>
               <Ionicons name="logo-whatsapp" size={18} color={colors.white} />
@@ -307,15 +662,16 @@ export default function ShopDetailScreen() {
           </View>
         )}
 
-        {/* ── Reviews overview ───────────────────────────────────────────── */}
+        {/* ── Reviews ────────────────────────────────────────────────────── */}
         <View style={styles.reviewsSection}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Reviews</Text>
-            <TouchableOpacity style={styles.addReviewBtn}>
+            <TouchableOpacity style={styles.addReviewBtn} onPress={() => setShowReviewModal(true)}>
               <Ionicons name="star-outline" size={13} color={colors.primary} />
               <Text style={styles.addReviewTxt}>Write Review</Text>
             </TouchableOpacity>
           </View>
+
           <View style={styles.ratingRow}>
             <Text style={styles.ratingBig}>{business.rating.toFixed(1)}</Text>
             <View style={{ gap: 4 }}>
@@ -323,14 +679,26 @@ export default function ShopDetailScreen() {
               <Text style={styles.ratingNote}>{business.review_count} reviews</Text>
             </View>
           </View>
-          <View style={styles.reviewPlaceholder}>
-            <Ionicons name="chatbubble-ellipses-outline" size={28} color={colors.border} />
-            <Text style={styles.reviewPlaceholderTxt}>No reviews yet</Text>
-          </View>
+
+          {reviews.length === 0 ? (
+            <View style={styles.reviewPlaceholder}>
+              <Ionicons name="chatbubble-ellipses-outline" size={28} color={colors.border} />
+              <Text style={styles.reviewPlaceholderTxt}>No reviews yet — be the first!</Text>
+            </View>
+          ) : (
+            <View style={{ gap: 0 }}>
+              {reviews.slice(0, 5).map(review => (
+                <ReviewItem key={review.id} review={review} />
+              ))}
+              {reviews.length > 5 && (
+                <Text style={styles.moreReviews}>+{reviews.length - 5} more reviews</Text>
+              )}
+            </View>
+          )}
         </View>
 
         {/* ── Report ─────────────────────────────────────────────────────── */}
-        <TouchableOpacity style={styles.reportBtn}>
+        <TouchableOpacity style={styles.reportBtn} onPress={() => setShowReportModal(true)}>
           <Ionicons name="flag-outline" size={13} color={colors.textMuted} />
           <Text style={styles.reportTxt}>Report this business</Text>
         </TouchableOpacity>
@@ -362,6 +730,14 @@ const styles = StyleSheet.create({
   coverContainer: { height: 240, position: 'relative' },
   cover: { width: '100%', height: '100%', backgroundColor: colors.surface },
   coverOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.18)' },
+
+  // Promotion banner
+  promoBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.xl, paddingVertical: 10,
+  },
+  promoText: { fontSize: 14, fontWeight: '700', color: colors.white, flex: 1 },
 
   // Info card
   infoCard: {
@@ -408,6 +784,7 @@ const styles = StyleSheet.create({
   },
   actionBtnTxt: { fontSize: 13, fontWeight: '700', color: colors.white },
   whatsappBtn: { backgroundColor: colors.whatsapp },
+  messageBtn: { backgroundColor: '#3B6AFF' },
   outlineBtn: {
     backgroundColor: colors.primaryLight,
     borderWidth: 1.5, borderColor: colors.primary,
@@ -452,6 +829,10 @@ const styles = StyleSheet.create({
   ratingNote: { fontSize: 12, color: colors.textMuted },
   reviewPlaceholder: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.md },
   reviewPlaceholderTxt: { fontSize: 13, color: colors.textMuted },
+  moreReviews: {
+    fontSize: 13, color: colors.primary, fontWeight: '600',
+    textAlign: 'center', paddingTop: spacing.md,
+  },
 
   // Report
   reportBtn: {
@@ -459,4 +840,62 @@ const styles = StyleSheet.create({
     gap: 4, marginBottom: spacing.xl,
   },
   reportTxt: { fontSize: 12, color: colors.textMuted },
+
+  // Modal shared
+  modalOverlay: {
+    flex: 1, backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: colors.white,
+    borderTopLeftRadius: borderRadius.xxl,
+    borderTopRightRadius: borderRadius.xxl,
+    padding: spacing.xl,
+    paddingBottom: 40,
+    gap: spacing.lg,
+  },
+  modalHandle: {
+    width: 40, height: 4, borderRadius: 2,
+    backgroundColor: colors.border, alignSelf: 'center', marginBottom: spacing.sm,
+  },
+  modalTitle: { ...typography.h3, color: colors.text },
+  modalSub: { fontSize: 13, color: colors.textMuted, marginTop: -spacing.sm },
+
+  // Review modal
+  starPicker: {
+    flexDirection: 'row', justifyContent: 'center', gap: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  reviewInput: {
+    borderWidth: 1.5, borderColor: colors.border,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+    fontSize: 14, color: colors.text,
+    textAlignVertical: 'top',
+    minHeight: 96,
+  },
+  modalActions: { flexDirection: 'row', gap: spacing.md },
+  modalCancelBtn: {
+    flex: 1, paddingVertical: 13,
+    borderRadius: borderRadius.lg,
+    backgroundColor: colors.surface, alignItems: 'center',
+  },
+  modalCancelTxt: { fontSize: 14, fontWeight: '600', color: colors.textSecondary },
+  modalSubmitBtn: {
+    flex: 2, paddingVertical: 13,
+    borderRadius: borderRadius.lg,
+    backgroundColor: colors.primary, alignItems: 'center',
+  },
+  modalSubmitTxt: { fontSize: 14, fontWeight: '700', color: colors.white },
+
+  // Report modal
+  reasonList: { gap: spacing.sm },
+  reasonItem: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.md,
+    paddingVertical: 12, paddingHorizontal: spacing.lg,
+    borderRadius: borderRadius.lg, borderWidth: 1.5, borderColor: colors.border,
+  },
+  reasonItemActive: { borderColor: colors.primary, backgroundColor: colors.primaryLight },
+  reasonText: { fontSize: 14, color: colors.text },
+  reasonTextActive: { color: colors.primary, fontWeight: '600' },
 });

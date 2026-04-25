@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express';
 import { supabaseAdmin } from '../lib/supabase';
 import { requireAdmin } from '../middleware/auth';
+import { sendPushToUser } from '../lib/push';
 import { toBusiness, toProduct, PRODUCT_SELECT } from '../types';
 import type { AuthRequest } from '../types';
 
@@ -37,6 +38,13 @@ router.patch('/businesses/:id', async (req: AuthRequest, res: Response) => {
       return;
     }
 
+    // Fetch current state before update (to detect approval transition)
+    const { data: before } = await supabaseAdmin
+      .from('businesses')
+      .select('is_approved, owner_id, shop_name')
+      .eq('id', req.params.id)
+      .single();
+
     const { data, error } = await supabaseAdmin
       .from('businesses')
       .update(updates)
@@ -44,6 +52,17 @@ router.patch('/businesses/:id', async (req: AuthRequest, res: Response) => {
       .select()
       .single();
     if (error) throw error;
+
+    // Send push notification on approval transition (pending → approved)
+    if (before && !before.is_approved && updates.is_approved === true && before.owner_id) {
+      sendPushToUser(
+        before.owner_id as string,
+        '🎉 Your shop is live!',
+        `${before.shop_name} has been approved and is now visible to customers on Dakakeen.`,
+        { screen: 'business/dashboard' },
+      );
+    }
+
     res.json({ data: toBusiness(data) });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -76,6 +95,43 @@ router.patch('/products/:id', async (req: AuthRequest, res: Response) => {
     const { data, error } = await supabaseAdmin
       .from('products')
       .update(updates)
+      .eq('id', req.params.id)
+      .select()
+      .single();
+    if (error) throw error;
+    res.json({ data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ── GET /api/admin/reports ────────────────────────────────────────────────────
+router.get('/reports', async (_req, res: Response) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('reports')
+      .select('*, profiles(full_name), businesses(shop_name)')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    res.json({ data: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ── PATCH /api/admin/reports/:id ──────────────────────────────────────────────
+// body: { status: 'reviewed' | 'dismissed' }
+router.patch('/reports/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const { status } = req.body;
+    if (!['reviewed', 'dismissed'].includes(status)) {
+      res.status(400).json({ error: 'Invalid status' });
+      return;
+    }
+    const { data, error } = await supabaseAdmin
+      .from('reports')
+      .update({ status })
       .eq('id', req.params.id)
       .select()
       .single();

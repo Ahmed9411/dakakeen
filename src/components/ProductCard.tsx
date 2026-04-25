@@ -101,7 +101,6 @@ export function ProductCard({ product, style, onFavorite, isFavorited, index = 0
 
 const styles = StyleSheet.create({
   card: {
-    width: 160,
     backgroundColor: colors.surfaceElevated,
     borderRadius: borderRadius.lg,
     overflow: 'hidden',
@@ -109,7 +108,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   inner: { flex: 1 },
-  imgWrapper: { height: 160, position: 'relative', backgroundColor: colors.surface },
+  imgWrapper: { aspectRatio: 1, position: 'relative', backgroundColor: colors.surface },
   img: { width: '100%', height: '100%' },
   heartBtn: {
     position: 'absolute', top: spacing.sm, right: spacing.sm,

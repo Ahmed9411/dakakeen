@@ -12,6 +12,8 @@ import citiesRouter from './routes/cities';
 import favoritesRouter from './routes/favorites';
 import uploadRouter from './routes/upload';
 import adminRouter from './routes/admin';
+import reviewsRouter from './routes/reviews';
+import reportsRouter from './routes/reports';
 import { errorHandler, notFound } from './middleware/errorHandler';
 
 const app = express();
@@ -72,14 +74,19 @@ app.use('/api/cities', citiesRouter);
 app.use('/api/favorites', favoritesRouter);
 app.use('/api/upload', uploadRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/reviews', reviewsRouter);
+app.use('/api/reports', reportsRouter);
 
 // ── Error handling ────────────────────────────────────────────────────────────
 app.use(notFound);
 app.use(errorHandler);
 
 // ── Start ─────────────────────────────────────────────────────────────────────
-app.listen(PORT, () => {
-  console.log(`\n🚀 Dakakeen API running on http://localhost:${PORT}`);
+// Bind to 0.0.0.0 so the API is reachable from a phone on the same Wi-Fi.
+// (Default Node binding can be IPv6-only on some setups, which silently
+// rejects connections from Android emulators and LAN devices.)
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n🚀 Dakakeen API running on http://0.0.0.0:${PORT} (LAN-reachable)`);
   console.log(`   Health: http://localhost:${PORT}/api/health\n`);
 });
 

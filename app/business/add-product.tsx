@@ -28,8 +28,15 @@ export default function AddProductScreen() {
   const [price, setPrice] = useState('');
   const [currency, setCurrency] = useState('EUR');
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState('');
+  // Multi-category — first item is treated as the primary category.
+  const [categoryIds, setCategoryIds] = useState<string[]>([]);
   const [tags, setTags] = useState('');
+
+  const toggleCategory = (id: string) => {
+    setCategoryIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id],
+    );
+  };
   const [stockStatus, setStockStatus] = useState<'in_stock' | 'limited' | 'out_of_stock'>('in_stock');
   const [deliveryAvailable, setDeliveryAvailable] = useState(true);
   const [pickupAvailable, setPickupAvailable] = useState(true);
@@ -55,8 +62,8 @@ export default function AddProductScreen() {
   };
 
   const handleSubmit = async () => {
-    if (!name || !price || !category) {
-      Alert.alert('Missing fields', 'Please fill in product name, price, and category.');
+    if (!name || !price || categoryIds.length === 0) {
+      Alert.alert('Missing fields', 'Please fill in product name, price, and at least one category.');
       return;
     }
     if (!user) {
@@ -93,12 +100,26 @@ export default function AddProductScreen() {
       if (url) imageUrls.push(url);
     }
 
+    // If the user picked images but every upload failed, abort with a clear
+    // error rather than silently inserting an image-less product. This is
+    // typically a Storage RLS / missing-bucket problem (see migration 008).
+    if (images.length > 0 && imageUrls.length === 0) {
+      setLoading(false);
+      Alert.alert(
+        'Image upload failed',
+        'Your photos could not be uploaded to storage. Check that the "product-images" bucket exists and that migration 008_public_storage_buckets.sql has been applied. See the console for details.',
+      );
+      return;
+    }
+
     const { error } = await createProduct(biz.id, {
       name,
       price: parseFloat(price),
       currency,
       description,
-      category,
+      // First selected category becomes the primary; the rest go into the join table.
+      category: categoryIds[0] ?? '',
+      categoryIds,
       tags: tags.split(',').map(t => t.trim()).filter(Boolean),
       stockStatus,
       deliveryAvailable,
@@ -229,23 +250,44 @@ export default function AddProductScreen() {
             />
           </View>
 
-          {/* Category */}
+          {/* Categories — multi-select */}
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Category *</Text>
+            <Text style={styles.sectionTitle}>Categories *</Text>
+            <Text style={styles.sectionHint}>
+              Pick one or more. The first selection is shown as the primary category.
+            </Text>
             <View style={styles.categoryGrid}>
-              {CATEGORIES.map(cat => (
-                <TouchableOpacity
-                  key={cat.id}
-                  style={[styles.catChip, category === cat.id && styles.catChipActive]}
-                  onPress={() => setCategory(cat.id)}
-                >
-                  <Text style={styles.catIcon}>{cat.icon}</Text>
-                  <Text style={[styles.catName, category === cat.id && styles.catNameActive]}>
-                    {cat.name}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+              {CATEGORIES.map(cat => {
+                const idx = categoryIds.indexOf(cat.id);
+                const active = idx >= 0;
+                const primary = idx === 0;
+                return (
+                  <TouchableOpacity
+                    key={cat.id}
+                    style={[styles.catChip, active && styles.catChipActive]}
+                    onPress={() => toggleCategory(cat.id)}
+                  >
+                    <Text style={styles.catIcon}>{cat.icon}</Text>
+                    <Text style={[styles.catName, active && styles.catNameActive]}>
+                      {cat.name}
+                    </Text>
+                    {active && (
+                      <Ionicons
+                        name={primary ? 'star' : 'checkmark-circle'}
+                        size={12}
+                        color={colors.primary}
+                        style={{ marginLeft: 4 }}
+                      />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
             </View>
+            {categoryIds.length > 0 && (
+              <Text style={styles.selectedSummary}>
+                {categoryIds.length} selected
+              </Text>
+            )}
           </View>
 
           {/* Stock status */}
@@ -317,6 +359,7 @@ const styles = StyleSheet.create({
   section: { gap: spacing.md },
   sectionTitle: { ...typography.h3, color: colors.text },
   sectionHint: { fontSize: 12, color: colors.textMuted, marginTop: -spacing.sm },
+  selectedSummary: { fontSize: 11, color: colors.primary, fontWeight: '700', marginTop: 4 },
   formLabel: { ...typography.label, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.8 },
 
   // Images

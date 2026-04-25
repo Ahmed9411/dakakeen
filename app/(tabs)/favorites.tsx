@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -21,6 +21,7 @@ import {
   toggleFavoriteProduct,
 } from '../../src/services/api';
 import { useAuth } from '../../src/contexts/AuthContext';
+import { supabase, isSupabaseConfigured } from '../../src/lib/supabase';
 import { BusinessCardSkeleton } from '../../src/components/Skeleton';
 import type { Business, Product } from '../../src/types';
 
@@ -53,25 +54,50 @@ export default function FavoritesScreen() {
 
   useEffect(() => { loadFavorites(); }, [loadFavorites]);
 
+  // Realtime: a favorite added/removed on another device (or via the
+  // product/shop pages) refreshes this list immediately. Requires the
+  // favorites table in the supabase_realtime publication (migration 009).
+  const loadFavoritesRef = useRef(loadFavorites);
+  useEffect(() => { loadFavoritesRef.current = loadFavorites; }, [loadFavorites]);
+  useEffect(() => {
+    if (!isSupabaseConfigured || !user) return;
+    const channelName = `favorites-${user.id}-${Math.random().toString(36).slice(2, 8)}`;
+    const channel = supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'favorites',
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => { loadFavoritesRef.current(); },
+      )
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [user]);
+
+  // Third arg is the *new desired state* (false = remove from favorites).
   const removeFavShop = async (id: string) => {
     setFavShopIds(prev => prev.filter(x => x !== id));
     setFavShops(prev => prev.filter(b => b.id !== id));
-    await toggleFavoriteShop(userId, id, true);
+    await toggleFavoriteShop(userId, id, false);
   };
 
   const removeFavProduct = async (id: string) => {
     setFavProductIds(prev => prev.filter(x => x !== id));
     setFavProducts(prev => prev.filter(p => p.id !== id));
-    await toggleFavoriteProduct(userId, id, true);
+    await toggleFavoriteProduct(userId, id, false);
   };
 
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Favorites</Text>
+        <Text style={styles.headerTitle}>Following</Text>
         <Text style={styles.headerSubtitle}>
-          {favShops.length} shops · {favProducts.length} products saved
+          {favShops.length} shops followed · {favProducts.length} products saved
         </Text>
       </View>
 
@@ -84,14 +110,14 @@ export default function FavoritesScreen() {
             onPress={() => setActiveTab(tab)}
           >
             <Ionicons
-              name={tab === 'shops' ? 'storefront-outline' : 'pricetag-outline'}
+              name={tab === 'shops' ? 'heart-outline' : 'pricetag-outline'}
               size={15}
               color={activeTab === tab ? colors.primary : colors.textMuted}
             />
             <Text style={[styles.tabText, activeTab === tab && styles.activeTabText]}>
               {tab === 'shops'
-                ? `Shops (${favShops.length})`
-                : `Products (${favProducts.length})`}
+                ? `Following (${favShops.length})`
+                : `Saved (${favProducts.length})`}
             </Text>
           </TouchableOpacity>
         ))}
@@ -158,7 +184,7 @@ function EmptyFavorites({ type }: { type: Tab }) {
       <Text style={emptyStyles.title}>No saved {type} yet</Text>
       <Text style={emptyStyles.subtitle}>
         {type === 'shops'
-          ? 'Heart shops you love to save them here for quick access'
+          ? 'Heart shops you love to follow them and get quick access here'
           : 'Save products you want to come back to later'}
       </Text>
       <TouchableOpacity

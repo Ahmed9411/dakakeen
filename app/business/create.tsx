@@ -12,17 +12,20 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import { colors, spacing, borderRadius, typography, shadows } from '../../src/constants/theme';
 import { CATEGORIES, COUNTRIES } from '../../src/constants/categories';
 import { Input } from '../../src/components/ui/Input';
 import { Button } from '../../src/components/ui/Button';
-import { createBusiness, uploadImage, getMyBusiness } from '../../src/services/api';
+import { createBusiness, uploadImage } from '../../src/services/api';
 import { useAuth } from '../../src/contexts/AuthContext';
+import { supabase } from '../../src/lib/supabase';
+
 
 type Step = 1 | 2 | 3;
 
 export default function CreateShopScreen() {
-  const { user } = useAuth();
+  const { user, isDemoMode, refreshProfile } = useAuth();
   const [step, setStep] = useState<Step>(1);
   const [loading, setLoading] = useState(false);
   const [checkingExisting, setCheckingExisting] = useState(false);
@@ -31,18 +34,23 @@ export default function CreateShopScreen() {
   React.useEffect(() => {
     if (!user) return;
     setCheckingExisting(true);
-    getMyBusiness(user.id).then(({ data }) => {
-      setCheckingExisting(false);
-      if (data) {
-        Alert.alert(
-          'Store already exists',
-          data.is_approved
-            ? 'You already have an active store. Go to your dashboard to manage it.'
-            : 'Your store is pending admin approval. You will be notified when it goes live.',
-          [{ text: 'Go to Dashboard', onPress: () => router.replace('/business/dashboard') }],
-        );
-      }
-    });
+    supabase
+      .from('businesses')
+      .select('id, is_approved')
+      .eq('owner_id', user.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        setCheckingExisting(false);
+        if (data) {
+          Alert.alert(
+            'Store already exists',
+            data.is_approved
+              ? 'You already have an active store. Go to your dashboard to manage it.'
+              : 'Your store is pending admin approval. You will be notified when it goes live.',
+            [{ text: 'Go to Dashboard', onPress: () => router.replace('/business/dashboard') }],
+          );
+        }
+      });
   }, [user]);
   const [logoUri, setLogoUri] = useState<string | null>(null);
   const [coverUri, setCoverUri] = useState<string | null>(null);
@@ -68,7 +76,7 @@ export default function CreateShopScreen() {
 
   const pickImage = async (type: 'logo' | 'cover') => {
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: 'images' as const,
       allowsEditing: true,
       aspect: type === 'logo' ? [1, 1] : [16, 9],
       quality: 0.8,
@@ -100,25 +108,68 @@ export default function CreateShopScreen() {
   const handleSubmit = async () => {
     // Re-validate all steps in case something was cleared
     if (!validateStep(1) || !validateStep(2)) return;
-    if (!user) {
-      Alert.alert('Not logged in', 'Please sign in to create a business.');
-      return;
+
+    // In real (non-demo) mode we need a valid session.
+    // Explicitly refresh so we always have a fresh access token.
+    if (!isDemoMode) {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        Alert.alert(
+          'Session Expired',
+          'Your login session has expired. Please sign in again.',
+          [{ text: 'Sign In', onPress: () => router.replace('/(auth)/login') }],
+        );
+        return;
+      }
     }
+
     setLoading(true);
 
     // Upload images if provided
+    const uid = user?.id ?? 'demo';
     let finalLogoUrl: string | undefined;
     let finalCoverUrl: string | undefined;
     if (logoUri) {
-      const path = `${user.id}/logo_${Date.now()}.jpg`;
+      const path = `${uid}/logo_${Date.now()}.jpg`;
       finalLogoUrl = (await uploadImage('business-logos', path, logoUri)) ?? undefined;
     }
     if (coverUri) {
-      const path = `${user.id}/cover_${Date.now()}.jpg`;
+      const path = `${uid}/cover_${Date.now()}.jpg`;
       finalCoverUrl = (await uploadImage('business-covers', path, coverUri)) ?? undefined;
     }
 
-    const { error } = await createBusiness(user.id, {
+    // Geocode the address so the shop shows on the map. Falls back to
+    // city + country when the full address can't be resolved. If both fail
+    // the shop is still created (the map can re-geocode later), we just
+    // log it so we can spot patterns of bad input.
+    let latitude:  number | null = null;
+    let longitude: number | null = null;
+    const countryName = COUNTRIES.find(c => c.code === country)?.name ?? country;
+    const candidates = [
+      address ? `${address}, ${city}, ${countryName}` : null,
+      `${city}, ${countryName}`,
+      countryName,
+    ].filter(Boolean) as string[];
+    for (const q of candidates) {
+      try {
+        const hits = await Location.geocodeAsync(q);
+        if (hits[0]) {
+          latitude  = hits[0].latitude;
+          longitude = hits[0].longitude;
+          break;
+        }
+      } catch (e) {
+        console.warn('[createShop] geocodeAsync failed for', q, e);
+      }
+    }
+    if (latitude == null || longitude == null) {
+      console.warn(
+        `[createShop] no coordinates resolved for "${city}, ${countryName}". ` +
+        'Shop will be created without lat/lng — the map will geocode on demand.',
+      );
+    }
+
+    const { error } = await createBusiness(uid, {
       shopName,
       ownerName,
       category,
@@ -134,29 +185,39 @@ export default function CreateShopScreen() {
       facebook,
       logoUrl: finalLogoUrl,
       coverUrl: finalCoverUrl,
+      latitude,
+      longitude,
     });
 
     setLoading(false);
 
     if (error) {
       const msg = (error as Error)?.message ?? '';
-      // 409: user already has a store
       if (msg.includes('already have a store')) {
         Alert.alert(
           'Store already exists',
           msg,
           [{ text: 'Go to Dashboard', onPress: () => router.replace('/business/dashboard') }],
         );
+      } else if (msg.toLowerCase().includes('session') || msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('sign in')) {
+        Alert.alert(
+          'Session Expired',
+          'Your login session has expired. Please sign in again.',
+          [{ text: 'Sign In', onPress: () => router.replace('/(auth)/login') }],
+        );
       } else {
-        Alert.alert('Error', msg || 'Failed to submit. Please try again.');
+        Alert.alert('Submission Failed', msg || 'Failed to submit. Please try again.');
       }
       return;
     }
 
+    // Refresh profile so role updates from 'customer' → 'business_owner' immediately
+    await refreshProfile();
+
     Alert.alert(
       'Shop Submitted! 🎉',
-      'Your business profile has been submitted for review. Our team will approve it within 24-48 hours.',
-      [{ text: 'OK', onPress: () => router.replace('/(tabs)') }],
+      'Your business profile has been submitted for review. Our team will approve it within 24-48 hours. You can track its status in My Business.',
+      [{ text: 'Go to Dashboard', onPress: () => router.replace('/business/dashboard') }],
     );
   };
 
